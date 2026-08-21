@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LiveLab 零缓存实时直播播放器</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: #0f172a;
+            color: #f8fafc;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            width: 100%;
+            max-width: 480px;
+            background: #1e293b;
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .header {
+            width: 100%;
+            padding: 14px 20px;
+            background: #0f172a;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #334155;
+        }
+        .title { font-size: 15px; font-weight: 600; color: #38bdf8; display: flex; align-items: center; gap: 8px; }
+        .mode-badge {
+            background: #10b981;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 9999px;
+            font-size: 11px;
+            font-weight: bold;
+        }
+        .video-wrapper {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 9 / 16;
+            background: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+        .unmute-overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(14, 165, 233, 0.95);
+            color: white;
+            padding: 14px 28px;
+            border-radius: 9999px;
+            font-size: 18px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+            transition: all 0.2s;
+            z-index: 10;
+        }
+        .unmute-overlay:hover {
+            transform: translate(-50%, -50%) scale(1.05);
+            background: #0284c7;
+        }
+        .controls {
+            width: 100%;
+            padding: 14px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            background: #1e293b;
+        }
+        .btn-group {
+            display: flex;
+            gap: 8px;
+            width: 100%;
+        }
+        button {
+            flex: 1;
+            padding: 10px 12px;
+            border: none;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        .btn-webrtc {
+            background: #10b981;
+            color: white;
+        }
+        .btn-webrtc:hover { background: #059669; }
+        .btn-hls {
+            background: #0ea5e9;
+            color: white;
+        }
+        .btn-hls:hover { background: #0284c7; }
+        .btn-audio {
+            background: #6366f1;
+            color: white;
+        }
+        .btn-audio:hover { background: #4f46e5; }
+        .volume-box {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 13px;
+            color: #94a3b8;
+        }
+        input[type=range] {
+            flex: 1;
+            accent-color: #0ea5e9;
+        }
+        .status-info {
+            font-size: 12px;
+            color: #38bdf8;
+            text-align: center;
+            font-weight: 500;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <div class="title">
+            <span id="modeBadge" class="mode-badge">零缓存模式</span>
+            <span>LiveLab 实时直播播放器</span>
+        </div>
+    </div>
+
+    <div class="video-wrapper">
+        <video id="videoPlayer" playsinline autoplay controls></video>
+        <div id="unmuteOverlay" class="unmute-overlay" onclick="enableAudio()">
+            🔊 点击开启声音
+        </div>
+    </div>
+
+    <div class="controls">
+        <div class="btn-group">
+            <button class="btn-hls" onclick="startHls()">📡 完整音画模式 (含声音)</button>
+            <button class="btn-webrtc" onclick="startWebRTC()">⚡ WebRTC 零延迟 (纯画)</button>
+            <button class="btn-audio" onclick="toggleAudio()">🔊 开启/关闭声音</button>
+        </div>
+        <div class="volume-box">
+            <span>音量</span>
+            <input type="range" id="volumeSlider" min="0" max="1" step="0.05" value="1" oninput="changeVolume(this.value)">
+            <span id="volumeValue">100%</span>
+        </div>
+        <div id="statusInfo" class="status-info">正在连接实时直播流...</div>
+    </div>
+</div>
+
+<script>
+    const video = document.getElementById("videoPlayer");
+    const overlay = document.getElementById("unmuteOverlay");
+    const statusInfo = document.getElementById("statusInfo");
+    const modeBadge = document.getElementById("modeBadge");
+    const volumeSlider = document.getElementById("volumeSlider");
+    const volumeValue = document.getElementById("volumeValue");
+
+    let hlsInstance = null;
+    let peerConnection = null;
+
+    function cleanup() {
+        if (hlsInstance) {
+            hlsInstance.destroy();
+            hlsInstance = null;
+        }
+        if (peerConnection) {
+            peerConnection.close();
+            peerConnection = null;
+        }
+        if (video.srcObject) {
+            video.srcObject = null;
+        }
+        video.removeAttribute('src');
+    }
+
+    // ⚡ 1. 纯实时零缓存 WebRTC 模式 (WHEP)
+    async function startWebRTC() {
+        cleanup();
+        statusInfo.innerText = "⚡ 正在建立 WebRTC 毫秒级零延迟连接...";
+        modeBadge.innerText = "WebRTC 零缓存 (50ms)";
+        modeBadge.style.background = "#10b981";
+
+        try {
+            const pc = new RTCPeerConnection({
+                iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+            });
+            peerConnection = pc;
+
+            pc.addTransceiver('video', { direction: 'recvonly' });
+            pc.addTransceiver('audio', { direction: 'recvonly' });
+
+            const mediaStream = new MediaStream();
+            video.srcObject = mediaStream;
+
+            pc.ontrack = (event) => {
+                mediaStream.addTrack(event.track);
+                video.play().catch(e => console.log("WebRTC autoplay prevented", e));
+                statusInfo.innerText = "⚡ 零缓存实时播放中 (延迟 < 50ms)";
+            };
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+
+            let res = await fetch('http://localhost:8889/live/webrtc/whep', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/sdp' },
+                body: offer.sdp
+            });
+
+            if (!res.ok) {
+                statusInfo.innerText = "⚡ 正在等待 WebRTC 高清音频链路就绪 (1秒后重试)...";
+                setTimeout(startWebRTC, 1000);
+                return;
+            }
+
+            if (res.ok) {
+                const answerSdp = await res.text();
+                await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+                statusInfo.innerText = "⚡ WebRTC 零缓存纯实时直出 (已开启 Opus 高清声音，延迟 < 50ms)";
+            }
+        } catch (e) {
+            console.error("WebRTC Error:", e);
+            startHls();
+        }
+    }
+
+    // 📡 2. HLS 极速模式 (零缓存锁定)
+    function startHls() {
+        cleanup();
+        statusInfo.innerText = "📡 正在加载 HLS 极速实时流...";
+        modeBadge.innerText = "HLS 极速模式";
+        modeBadge.style.background = "#0ea5e9";
+
+        const streamUrl = "http://localhost:8888/live/livestream/index.m3u8";
+
+        if (Hls.isSupported()) {
+            hlsInstance = new Hls({
+                liveSyncDurationCount: 1,
+                liveMaxLatencyDurationCount: 2,
+                maxBufferLength: 1,
+                maxMaxBufferLength: 2,
+                backBufferLength: 0,
+                enableWorker: true,
+                lowLatencyMode: false,
+                startFragPrefetch: true,
+                testBandwidth: false,
+                progressive: true,
+                autoStartLoad: true,
+                manifestLoadingTimeOut: 2000,
+                fragLoadingTimeOut: 2000,
+                xhrSetup: function(xhr, url) {
+                    xhr.withCredentials = true;
+                }
+            });
+            hlsInstance.loadSource(streamUrl);
+            hlsInstance.attachMedia(video);
+            hlsInstance.on(Hls.Events.MANIFEST_PARSED, function() {
+                video.play().catch(e => console.log("HLS play prevented", e));
+                statusInfo.innerText = "📡 HLS 实时流播放中 (300ms 微切片)";
+            });
+            hlsInstance.on(Hls.Events.ERROR, function(event, data) {
+                if (data.fatal) {
+                    statusInfo.innerText = "等待推流中...";
+                    setTimeout(startHls, 2000);
+                }
+            });
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            video.src = streamUrl;
+            video.play();
+        }
+    }
+
+    function enableAudio() {
+        video.muted = false;
+        video.volume = 1.0;
+        volumeSlider.value = 1.0;
+        volumeValue.innerText = "100%";
+        overlay.style.display = "none";
+        video.play();
+    }
+
+    function toggleAudio() {
+        video.muted = !video.muted;
+        if (!video.muted) {
+            overlay.style.display = "none";
+            video.volume = volumeSlider.value;
+        }
+    }
+
+    function changeVolume(val) {
+        video.volume = parseFloat(val);
+        video.muted = false;
+        overlay.style.display = "none";
+        volumeValue.innerText = Math.round(val * 100) + "%";
+    }
+
+    video.addEventListener("click", () => {
+        enableAudio();
+    });
+
+    // 默认启动零延迟 WebRTC 极速音画模式
+    startWebRTC();
+</script>
+
+</body>
+</html>

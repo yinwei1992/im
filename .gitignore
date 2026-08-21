@@ -1,0 +1,17 @@
+# Gradle & Android Build Artifacts
+.gradle/
+**/build/
+.idea/
+*.iml
+local.properties
+captures/
+.DS_Store
+*.apk
+*.aab
+
+# Binary & Server executables
+mediamtx_server/mediamtx
+mediamtx_server/*.tar.gz
+mediamtx_server/*.zip
+mediamtx_server/*.key
+mediamtx_server/*.crt
